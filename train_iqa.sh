@@ -12,4 +12,5 @@ CUDA_VISIBLE_DEVICES=0 python train_iqa.py \
     --loss=mse \
     --lr=0.00005 \
     --batch_size=64 \
+    --num_workers=0 \
     --epochs=30
