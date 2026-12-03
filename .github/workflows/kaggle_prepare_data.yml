@@ -58,10 +58,12 @@ jobs:
           INPUT_WAIT: ${{ inputs.wait }}
         run: python3 .github/scripts/kaggle_run.py --mode data
 
-      - name: Upload failure logs if data prep failed
-        if: failure() && (inputs.wait == true || inputs.wait == 'true')
+      - name: Upload data-prep log and manifest
+        if: always() && (inputs.wait == true || inputs.wait == 'true')
         uses: actions/upload-artifact@v4
         with:
-          name: kaggle-data-error-${{ github.run_number }}
-          path: kaggle-output/
+          name: kaggle-data-${{ github.run_number }}
+          path: |
+            kaggle-output/**/*.log
+            kaggle-output/**/manifest.json
           if-no-files-found: ignore

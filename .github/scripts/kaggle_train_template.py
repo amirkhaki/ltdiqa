@@ -70,6 +70,37 @@ def stage_cached_inputs(data_dir):
     return data_root, manifest
 
 
+def ensure_iqadataset_csv(repo_dir, data_root):
+    dst_csv = os.path.join(repo_dir, "csv")
+    if os.path.isdir(dst_csv) and os.listdir(dst_csv):
+        return dst_csv
+
+    import iqadataset
+
+    pkg_dir = os.path.dirname(iqadataset.__file__)
+    candidates = [
+        os.path.join(data_root, "_iqadataset_csv"),
+        os.path.join(pkg_dir, "csv"),
+        os.path.join(os.path.dirname(pkg_dir), "csv"),
+    ]
+    src_csv = next((c for c in candidates if os.path.isdir(c) and os.listdir(c)), None)
+    if src_csv is None:
+        repo_tmp = "/tmp/IQA-Dataset"
+        if os.path.exists(repo_tmp):
+            shutil.rmtree(repo_tmp)
+        print("[train-runner] Fetching csv/ metadata from icbcbicc/IQA-Dataset...", flush=True)
+        subprocess.check_call(
+            ["git", "clone", "--depth", "1", "https://github.com/icbcbicc/IQA-Dataset.git", repo_tmp]
+        )
+        src_csv = os.path.join(repo_tmp, "csv")
+
+    if os.path.exists(dst_csv):
+        shutil.rmtree(dst_csv)
+    shutil.copytree(src_csv, dst_csv)
+    print(f"[train-runner] Staged iqadataset csv/ ({len(os.listdir(dst_csv))} files) -> {dst_csv}", flush=True)
+    return dst_csv
+
+
 def main():
     data_dir = find_data_input_dir(CONFIG["data_kernel_slug"])
     data_root, manifest = stage_cached_inputs(data_dir)
@@ -95,6 +126,7 @@ def main():
             "packaging",
         ]
     )
+    ensure_iqadataset_csv(repo_dir, data_root)
 
     train_sets = CONFIG["train_sets"]
     eval_sets = CONFIG["eval_sets"]

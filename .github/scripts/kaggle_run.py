@@ -199,34 +199,94 @@ def poll_until_done(kernel_ref: str, env: dict, initial_delay: int = 15, interva
         time.sleep(interval)
 
 
-def download_and_report(mode: str, kernel_ref: str, status: str, env: dict, out_dir: str) -> None:
-    if mode == "data" and status == "COMPLETE":
-        print(f"[kaggle] Data kernel {kernel_ref} completed; skipping multi-GB output download.")
-        summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
-        if summary_path:
-            with open(summary_path, "a") as f:
-                f.write(f"### Kaggle Data Kernel Ready\n- Kernel: `{kernel_ref}`\n- Status: `{status}`\n")
-        return
+def _clean_text_lines(chunk: str) -> list[str]:
+    out = []
+    for raw_line in chunk.splitlines():
+        final = raw_line.rsplit("\r", 1)[-1].rstrip()
+        if final:
+            out.append(final)
+    return out
 
+
+def format_kaggle_log(raw_text: str, max_lines: int = 150) -> tuple[list[str], list[str]]:
+    stdout_lines, stderr_lines = [], []
+    for raw_line in raw_text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+            if isinstance(entry, dict) and "data" in entry:
+                stream = str(entry.get("stream_name", "stdout")).lower()
+                cleaned = _clean_text_lines(str(entry["data"]))
+                if stream == "stderr":
+                    stderr_lines.extend(cleaned)
+                else:
+                    for item in cleaned:
+                        if (
+                            stdout_lines
+                            and "Downloading:" in item
+                            and "Downloading:" in stdout_lines[-1]
+                        ):
+                            stdout_lines[-1] = item
+                        else:
+                            stdout_lines.append(item)
+                continue
+        except json.JSONDecodeError:
+            pass
+        stdout_lines.extend(_clean_text_lines(raw_line))
+    return stdout_lines[-max_lines:], stderr_lines[-max_lines:]
+
+
+def _prune_non_metadata_outputs(out_dir: str) -> None:
+    for root, _, files in os.walk(out_dir):
+        for fname in files:
+            if not (fname.endswith(".log") or fname == "manifest.json"):
+                os.remove(os.path.join(root, fname))
+
+
+def download_and_report(mode: str, kernel_ref: str, status: str, env: dict, out_dir: str) -> None:
     os.makedirs(out_dir, exist_ok=True)
-    res = subprocess.run(
-        ["kaggle", "kernels", "output", kernel_ref, "-p", out_dir],
-        env=env,
-        capture_output=True,
-        text=True,
-    )
-    print(res.stdout)
+    cmd = ["kaggle", "kernels", "output", kernel_ref, "-p", out_dir]
+    if mode == "data":
+        # Fetch only the execution log and manifest.json; never download multi-GB dataset archives.
+        cmd.extend(["--file-pattern", r"^manifest\.json$"])
+
+    res = subprocess.run(cmd, env=env, capture_output=True, text=True)
+    if res.stdout:
+        print(res.stdout)
     if res.stderr:
         print(res.stderr, file=sys.stderr)
+
+    if mode == "data":
+        _prune_non_metadata_outputs(out_dir)
 
     for root, _, files in os.walk(out_dir):
         for fname in sorted(files):
             if fname.endswith(".log"):
                 log_path = os.path.join(root, fname)
                 with open(log_path, errors="replace") as f:
-                    tail = f.readlines()[-200:]
-                print(f"\n--- Tail of {log_path} ---")
-                print("".join(tail))
+                    stdout_tail, stderr_tail = format_kaggle_log(f.read())
+                print(f"\n--- Cleaned stdout tail of {log_path} ---")
+                print("\n".join(stdout_tail))
+                if stderr_tail:
+                    print(f"\n--- stderr of {log_path} ---")
+                    print("\n".join(stderr_tail))
+
+    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if mode == "data":
+        manifest_file = None
+        for root, _, files in os.walk(out_dir):
+            if "manifest.json" in files:
+                manifest_file = os.path.join(root, "manifest.json")
+                break
+        if summary_path:
+            with open(summary_path, "a") as f:
+                f.write(f"### Kaggle Data Kernel (`{kernel_ref}`)\n- Status: `{status}`\n")
+                if manifest_file:
+                    with open(manifest_file) as mf:
+                        f.write(f"- Manifest: `{mf.read().strip()}`\n")
+        return
 
     results_file = None
     for root, _, files in os.walk(out_dir):
@@ -234,7 +294,6 @@ def download_and_report(mode: str, kernel_ref: str, status: str, env: dict, out_
             results_file = os.path.join(root, "results.json")
             break
 
-    summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path and results_file:
         with open(results_file) as f:
             payload = json.load(f)
