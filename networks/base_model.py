@@ -13,13 +13,18 @@ class BaseModel(nn.Module):
         self.save_dir = os.path.join(opt.checkpoints_dir, opt.name)
         self.device = torch.device('cuda:{}'.format(opt.gpu_ids[0])) if opt.gpu_ids else torch.device('cpu')
 
+    @property
+    def raw_model(self):
+        return self.model.module if hasattr(self.model, 'module') else self.model
+
     def save_networks(self, save_filename):
         save_path = os.path.join(self.save_dir, save_filename)
 
-        model_sd = self.model.state_dict()
+        target = self.raw_model
+        model_sd = target.state_dict()
         if getattr(self.opt, 'save_trainable_only', False):
             # the frozen CLIP backbone is ~1.7 GB in fp32 and identical in every checkpoint
-            trainable = {n for n, p in self.model.named_parameters() if p.requires_grad}
+            trainable = {n for n, p in target.named_parameters() if p.requires_grad}
             model_sd = {k: v for k, v in model_sd.items() if k in trainable}
 
         # serialize model and optimizer to dict
@@ -35,8 +40,12 @@ class BaseModel(nn.Module):
     def load_networks(self, path):
         """Load a checkpoint written by save_networks (full or trainable-only)."""
         ckpt = torch.load(path, map_location='cpu')
-        missing, unexpected = self.model.load_state_dict(ckpt['model'], strict=False)
-        trainable = {n for n, p in self.model.named_parameters() if p.requires_grad}
+        target = self.raw_model
+        model_sd = {
+            (k[7:] if k.startswith('module.') else k): v for k, v in ckpt['model'].items()
+        }
+        missing, unexpected = target.load_state_dict(model_sd, strict=False)
+        trainable = {n for n, p in target.named_parameters() if p.requires_grad}
         if unexpected or (trainable & set(missing)):
             raise RuntimeError(f'bad checkpoint {path}: unexpected={unexpected[:3]} '
                                f'missing_trainable={sorted(trainable & set(missing))[:3]}')

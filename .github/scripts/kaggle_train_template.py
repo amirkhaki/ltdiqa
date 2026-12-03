@@ -132,9 +132,24 @@ def main():
     eval_sets = CONFIG["eval_sets"]
     extra_args = list(CONFIG.get("extra_args", []))
 
+    import torch
+
+    n_gpus = torch.cuda.device_count() if torch.cuda.is_available() else 0
+    print(f"[train-runner] Detected CUDA devices: {n_gpus}", flush=True)
+    if n_gpus > 1:
+        launch = [
+            sys.executable,
+            "-m",
+            "torch.distributed.run",
+            "--standalone",
+            f"--nproc_per_node={n_gpus}",
+            "train_iqa.py",
+        ]
+    else:
+        launch = [sys.executable, "train_iqa.py"]
+
     cmd = [
-        sys.executable,
-        "train_iqa.py",
+        *launch,
         "--name",
         "ltdiqa",
         "--dataset_root",

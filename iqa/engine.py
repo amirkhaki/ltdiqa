@@ -1,5 +1,6 @@
 import numpy as np
 import torch
+import torch.distributed as dist
 
 from .metrics import compute_metrics
 
@@ -14,14 +15,24 @@ def predict(net, loader, device):
         out = net(x.flatten(0, 1).to(device, non_blocking=True))   # [b*n, 1]
         preds.append(out.view(b, n).float().mean(1).cpu())
         targets.append(y)
+    if not preds:
+        return np.empty(0, dtype=np.float32), np.empty(0, dtype=np.float32)
     return torch.cat(preds).numpy(), torch.cat(targets).numpy()
 
 
-def evaluate(net, loaders: dict, device):
-    """{name: metrics} for every loader."""
+def evaluate(net, loaders: dict, device, is_ddp: bool = False, rank: int = 0):
+    """{name: metrics} for every loader. Under DDP, rank 0 returns full metrics and other ranks return {}."""
     results = {}
+    world_size = dist.get_world_size() if is_ddp else 1
     for name, loader in loaders.items():
         p, t = predict(net, loader, device)
+        if is_ddp:
+            gathered = [None] * world_size if rank == 0 else None
+            dist.gather_object((p, t), gathered, dst=0)
+            if rank != 0:
+                continue
+            p = np.concatenate([g[0] for g in gathered])
+            t = np.concatenate([g[1] for g in gathered])
         results[name] = compute_metrics(p, t)
     return results
 

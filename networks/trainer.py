@@ -44,7 +44,11 @@ class Trainer(BaseModel):
 
         self.loss_fn = build_loss(getattr(opt, 'loss', 'bce'))  # 'bce' = original detection behaviour
 
-        self.model.to(opt.gpu_ids[0])
+        self.model.to(self.device)
+        if getattr(opt, 'ddp', False):
+            self.model = nn.parallel.DistributedDataParallel(
+                self.model, device_ids=[self.device.index], output_device=self.device.index
+            )
         
 
 
@@ -59,8 +63,8 @@ class Trainer(BaseModel):
 
 
     def set_input(self, input):
-        self.input = input[0].to(self.device)
-        self.label = input[1].to(self.device).float()
+        self.input = input[0].to(self.device, non_blocking=True)
+        self.label = input[1].to(self.device, non_blocking=True).float()
 
 
     def forward(self):

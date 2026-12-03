@@ -11,7 +11,8 @@ import torch
 import torchvision.transforms as T
 import torchvision.transforms.functional as TF
 from PIL import Image, ImageFile
-from torch.utils.data import ConcatDataset, DataLoader, Dataset
+from torch.utils.data import ConcatDataset, DataLoader, Dataset, Subset
+from torch.utils.data.distributed import DistributedSampler
 
 from .records import ScoreNorm, get_splits, load_records
 
@@ -96,7 +97,7 @@ class IQADataset(Dataset):
         return self.transform(img), torch.tensor(y, dtype=torch.float32)
 
 
-def build_loaders(args):
+def build_loaders(args, rank: int = 0, world_size: int = 1, verbose: bool = True):
     """Returns dict(train=DataLoader, val={name: DataLoader}, test={name: DataLoader}, norms={name: dict}).
 
     train_sets: trained on (train split), validated on (val split), tested on (test split).
@@ -121,25 +122,44 @@ def build_loaders(args):
         train_parts.append(IQADataset(pick("train"), train_tf, norm))
         val_sets[name] = IQADataset(pick("val"), eval_tf)
         test_sets[name] = IQADataset(pick("test"), eval_tf)
-        print(f"[data] {name}: train/val/test = {len(splits['train'])}/{len(splits['val'])}/{len(splits['test'])}, "
-              f"score range in train = [{norm.lo:g}, {norm.hi:g}]")
+        if verbose:
+            print(f"[data] {name}: train/val/test = {len(splits['train'])}/{len(splits['val'])}/{len(splits['test'])}, "
+                  f"score range in train = [{norm.lo:g}, {norm.hi:g}]")
 
     for name in args.eval_sets:
         if name in test_sets:
             continue
         recs = load_records(name, args.dataset_root, args.download)
         test_sets[name] = IQADataset(recs, eval_tf)
-        print(f"[data] {name}: {len(recs)} images (cross-dataset, whole set)")
+        if verbose:
+            print(f"[data] {name}: {len(recs)} images (cross-dataset, whole set)")
 
-    def loader(ds, train):
-        bs = args.batch_size if train else args.eval_batch_size
-        return DataLoader(ds, batch_size=bs, shuffle=train, drop_last=train,
-                          num_workers=args.num_workers, pin_memory=True,
-                          persistent_workers=args.num_workers > 0)
+    pin = torch.cuda.is_available()
+
+    def train_loader(ds):
+        sampler = (
+            DistributedSampler(ds, num_replicas=world_size, rank=rank, shuffle=True, drop_last=True)
+            if world_size > 1
+            else None
+        )
+        return DataLoader(
+            ds, batch_size=args.batch_size, shuffle=(sampler is None), sampler=sampler,
+            drop_last=True, num_workers=args.num_workers, pin_memory=pin,
+            persistent_workers=args.num_workers > 0,
+        )
+
+    def eval_loader(ds):
+        # Strided subset avoids DistributedSampler's duplicate-sample padding on non-divisible sizes.
+        shard = Subset(ds, range(rank, len(ds), world_size)) if world_size > 1 else ds
+        return DataLoader(
+            shard, batch_size=args.eval_batch_size, shuffle=False, drop_last=False,
+            num_workers=args.num_workers, pin_memory=pin,
+            persistent_workers=args.num_workers > 0,
+        )
 
     return {
-        "train": loader(ConcatDataset(train_parts), True),
-        "val": {k: loader(v, False) for k, v in val_sets.items()},
-        "test": {k: loader(v, False) for k, v in test_sets.items()},
+        "train": train_loader(ConcatDataset(train_parts)),
+        "val": {k: eval_loader(v) for k, v in val_sets.items()},
+        "test": {k: eval_loader(v) for k, v in test_sets.items()},
         "norms": norms,
     }

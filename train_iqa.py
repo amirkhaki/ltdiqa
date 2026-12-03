@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import torch
+import torch.distributed as dist
 from tensorboardX import SummaryWriter
 
 from iqa.data import build_loaders
@@ -70,75 +71,140 @@ def set_seed(seed):
     random.seed(seed)
 
 
+def setup_distributed():
+    world_size = int(os.environ.get('WORLD_SIZE', '1'))
+    if world_size <= 1:
+        return False, 0, 0, 1
+    if not torch.cuda.is_available():
+        raise RuntimeError('Multi-process DDP (WORLD_SIZE > 1) requires CUDA GPUs')
+    local_rank = int(os.environ.get('LOCAL_RANK', '0'))
+    rank = int(os.environ.get('RANK', '0'))
+    torch.cuda.set_device(local_rank)
+    dist.init_process_group(backend='nccl')
+    return True, rank, local_rank, world_size
+
+
+def broadcast_str(value: str, is_ddp: bool) -> str:
+    if not is_ddp:
+        return value
+    box = [value]
+    dist.broadcast_object_list(box, src=0)
+    return box[0]
+
+
 def fmt(results):
     return ' | '.join(f"{k}: srcc {m['srcc']:.4f} plcc {m['plcc']:.4f}" for k, m in results.items())
 
 
 def main():
     args = get_args()
-    set_seed(args.seed)
-    save_dir = os.path.join(args.checkpoints_dir, args.name)
-    util.mkdirs(save_dir)
-    with open(os.path.join(save_dir, 'args.json'), 'w') as f:
-        json.dump(vars(args), f, indent=2)
+    is_ddp, rank, local_rank, world_size = setup_distributed()
+    is_main = (rank == 0)
 
-    data = build_loaders(args)
-    with open(os.path.join(save_dir, 'score_norm.json'), 'w') as f:
-        json.dump(data['norms'], f, indent=2)
+    try:
+        set_seed(args.seed)
+        save_dir = os.path.join(args.checkpoints_dir, args.name)
+        if is_main:
+            util.mkdirs(save_dir)
+            with open(os.path.join(save_dir, 'args.json'), 'w') as f:
+                json.dump(vars(args), f, indent=2)
 
-    # the legacy Trainer reads these fields from an options object
-    opt = SimpleNamespace(
-        name=args.name, checkpoints_dir=args.checkpoints_dir, gpu_ids=[0],
-        arch=args.arch, select_k=args.select_k, layer_range=(args.layer_start, args.layer_end),
-        ffn_dim=args.ffn_dim, fix_backbone=True, optim=args.optim, lr=args.lr, beta1=args.beta1,
-        weight_decay=args.weight_decay, loss=args.loss, save_trainable_only=True)
-    trainer = Trainer(opt)
-    device = trainer.device
-    writer = SummaryWriter(os.path.join(save_dir, 'tb'))
-    n_trainable = sum(p.numel() for p in trainer.model.parameters() if p.requires_grad)
-    print(f"[model] trainable parameters: {n_trainable / 1e6:.2f}M")
+        # Rank 0 prepares split JSONs/downloads before other ranks read them.
+        if is_main:
+            data = build_loaders(args, rank=rank, world_size=world_size, verbose=True)
+        if is_ddp:
+            dist.barrier()
+        if not is_main:
+            data = build_loaders(args, rank=rank, world_size=world_size, verbose=False)
 
-    best_srcc, bad_epochs, t0 = -float('inf'), 0, time.time()
-    best_path = os.path.join(save_dir, 'best')
-    n_batches = len(data['train'])
+        if is_main:
+            with open(os.path.join(save_dir, 'score_norm.json'), 'w') as f:
+                json.dump(data['norms'], f, indent=2)
 
-    for epoch in range(1, args.epochs + 1):
-        trainer.train()
-        for i, batch in enumerate(data['train']):
-            trainer.total_steps += 1
-            trainer.set_input(batch)
-            trainer.optimize_parameters()
-            writer.add_scalar('train/loss', trainer.loss.item(), trainer.total_steps)
-            print(f"\r[epoch {epoch:02d}/{args.epochs} | batch {i + 1:04d}/{n_batches:04d} | {time.time() - t0:.0f}s] "
-                  f"loss {trainer.loss.item():.4f}", end='')
-        print()
+        gpu_ids = [local_rank] if torch.cuda.is_available() else []
+        # the legacy Trainer reads these fields from an options object
+        opt = SimpleNamespace(
+            name=args.name, checkpoints_dir=args.checkpoints_dir, gpu_ids=gpu_ids,
+            arch=args.arch, select_k=args.select_k, layer_range=(args.layer_start, args.layer_end),
+            ffn_dim=args.ffn_dim, fix_backbone=True, optim=args.optim, lr=args.lr, beta1=args.beta1,
+            weight_decay=args.weight_decay, loss=args.loss, save_trainable_only=True, ddp=is_ddp)
+        trainer = Trainer(opt)
+        if is_ddp:
+            set_seed(args.seed + rank)
+        device = trainer.device
+        writer = SummaryWriter(os.path.join(save_dir, 'tb')) if is_main else None
+        if is_main:
+            n_trainable = sum(p.numel() for p in trainer.raw_model.parameters() if p.requires_grad)
+            print(f"[model] trainable parameters: {n_trainable / 1e6:.2f}M")
+            if is_ddp:
+                print(f"[ddp] world_size={world_size}, per_gpu_batch_size={args.batch_size}, "
+                      f"global_batch_size={args.batch_size * world_size}")
 
-        val = evaluate(trainer.model, data['val'], device)
-        srcc, plcc = mean_of(val, 'srcc'), mean_of(val, 'plcc')
-        writer.add_scalar('val/srcc', srcc, epoch)
-        writer.add_scalar('val/plcc', plcc, epoch)
-        print(f"(val @ epoch {epoch}) {fmt(val)}")
+        best_srcc, bad_epochs, t0 = -float('inf'), 0, time.time()
+        best_path = os.path.join(save_dir, 'best')
+        n_batches = len(data['train'])
 
-        if srcc > best_srcc + 1e-4:
-            best_srcc, bad_epochs = srcc, 0
-            trainer.save_networks('best')
-            print(f"  new best val SRCC {best_srcc:.4f} -> saved")
-        else:
-            bad_epochs += 1
-            if bad_epochs >= args.patience:
-                if not trainer.adjust_learning_rate(args.min_lr):
+        for epoch in range(1, args.epochs + 1):
+            if hasattr(data['train'].sampler, 'set_epoch'):
+                data['train'].sampler.set_epoch(epoch)
+            trainer.train()
+            for i, batch in enumerate(data['train']):
+                trainer.total_steps += 1
+                trainer.set_input(batch)
+                trainer.optimize_parameters()
+                if is_main:
+                    writer.add_scalar('train/loss', trainer.loss.item(), trainer.total_steps)
+                    print(f"\r[epoch {epoch:02d}/{args.epochs} | batch {i + 1:04d}/{n_batches:04d} | {time.time() - t0:.0f}s] "
+                          f"loss {trainer.loss.item():.4f}", end='')
+            if is_main:
+                print()
+
+            val = evaluate(trainer.raw_model, data['val'], device, is_ddp=is_ddp, rank=rank)
+            action = 'continue'
+            if is_main:
+                srcc, plcc = mean_of(val, 'srcc'), mean_of(val, 'plcc')
+                writer.add_scalar('val/srcc', srcc, epoch)
+                writer.add_scalar('val/plcc', plcc, epoch)
+                print(f"(val @ epoch {epoch}) {fmt(val)}")
+
+                if srcc > best_srcc + 1e-4:
+                    best_srcc, bad_epochs = srcc, 0
+                    trainer.save_networks('best')
+                    print(f"  new best val SRCC {best_srcc:.4f} -> saved")
+                else:
+                    bad_epochs += 1
+                    if bad_epochs >= args.patience:
+                        action = (
+                            'stop'
+                            if any((pg['lr'] / 10.) < args.min_lr for pg in trainer.optimizer.param_groups)
+                            else 'reload'
+                        )
+                        bad_epochs = 0
+
+            action = broadcast_str(action, is_ddp)
+            if action == 'stop':
+                if is_main:
                     print('lr below min_lr, stopping.')
-                    break
+                break
+            if action == 'reload':
+                trainer.adjust_learning_rate(args.min_lr)
                 trainer.load_networks(best_path)  # continue from the best weights at the lower lr
-                bad_epochs = 0
-                print(f"  lr -> {trainer.optimizer.param_groups[0]['lr']:.1e}, reloaded best checkpoint")
+                if is_main:
+                    print(f"  lr -> {trainer.optimizer.param_groups[0]['lr']:.1e}, reloaded best checkpoint")
 
-    # final: best checkpoint on every test set
-    trainer.load_networks(best_path)
-    test = evaluate(trainer.model, data['test'], device)
-    print('\n[test] ' + fmt(test))
-    with open(os.path.join(save_dir, 'results.json'), 'w') as f:
-        json.dump({'best_val_srcc': best_srcc, 'test': test}, f, indent=2)
+        # final: best checkpoint on every test set
+        if is_ddp:
+            dist.barrier()
+        trainer.load_networks(best_path)
+        test = evaluate(trainer.raw_model, data['test'], device, is_ddp=is_ddp, rank=rank)
+        if is_main:
+            print('\n[test] ' + fmt(test))
+            with open(os.path.join(save_dir, 'results.json'), 'w') as f:
+                json.dump({'best_val_srcc': best_srcc, 'test': test}, f, indent=2)
+            writer.close()
+    finally:
+        if is_ddp and dist.is_initialized():
+            dist.destroy_process_group()
 
 
 if __name__ == '__main__':
