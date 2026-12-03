@@ -10,20 +10,27 @@ import urllib.request
 CONFIG = json.loads(__CONFIG_JSON__)
 
 
-def find_data_input_dir(preferred_slug):
-    input_root = "/kaggle/input"
+def find_data_input_dir(preferred_slug, input_root="/kaggle/input"):
     if not os.path.isdir(input_root):
         return None
     preferred = os.path.join(input_root, preferred_slug)
     if os.path.isdir(preferred):
         return preferred
-    for entry in sorted(os.listdir(input_root)):
-        cand = os.path.join(input_root, entry)
-        if os.path.isfile(os.path.join(cand, "iqa_data.tar")) or os.path.isfile(
-            os.path.join(cand, "manifest.json")
-        ):
-            return cand
-    return None
+
+    # Newer Kaggle runtimes mount kernel_sources under /kaggle/input/notebooks/<owner>/<slug>/.
+    matched_slug_dir = None
+    first_artifact_dir = None
+    for root, dirs, files in os.walk(input_root):
+        dirs.sort()
+        has_artifacts = "iqa_data.tar" in files or "manifest.json" in files
+        is_slug = os.path.basename(root) == preferred_slug
+        if has_artifacts and is_slug:
+            return root
+        if has_artifacts and first_artifact_dir is None:
+            first_artifact_dir = root
+        if is_slug and matched_slug_dir is None:
+            matched_slug_dir = root
+    return first_artifact_dir or matched_slug_dir
 
 
 def stage_cached_inputs(data_dir):
@@ -33,6 +40,13 @@ def stage_cached_inputs(data_dir):
 
     if data_dir is None:
         if not CONFIG.get("download_missing", False):
+            input_root = "/kaggle/input"
+            if os.path.isdir(input_root):
+                tree = []
+                for root, dirs, files in os.walk(input_root):
+                    for f in sorted(files):
+                        tree.append(os.path.join(root, f))
+                print(f"[train-runner] Contents under {input_root}: {tree[:50]}", flush=True)
             raise FileNotFoundError(
                 f"Data kernel '{CONFIG['data_kernel_slug']}' not found under /kaggle/input. "
                 "Run 'Prepare IQA Data on Kaggle' first or enable download_missing."
