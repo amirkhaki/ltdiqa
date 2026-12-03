@@ -41,7 +41,9 @@ jobs:
           python-version: "3.11"
 
       - name: Install Kaggle CLI
-        run: pip install --upgrade kaggle
+        run: |
+          pip install --upgrade kaggle six
+          kaggle --version
 
       - name: Push and run data-prep kernel on Kaggle
         env:
