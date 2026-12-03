@@ -1,0 +1,157 @@
+"""Kaggle GPU kernel script to run ltdiqa training using cached dataset inputs."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import urllib.request
+
+CONFIG = json.loads(__CONFIG_JSON__)
+
+
+def find_data_input_dir(preferred_slug):
+    input_root = "/kaggle/input"
+    if not os.path.isdir(input_root):
+        return None
+    preferred = os.path.join(input_root, preferred_slug)
+    if os.path.isdir(preferred):
+        return preferred
+    for entry in sorted(os.listdir(input_root)):
+        cand = os.path.join(input_root, entry)
+        if os.path.isfile(os.path.join(cand, "iqa_data.tar")) or os.path.isfile(
+            os.path.join(cand, "manifest.json")
+        ):
+            return cand
+    return None
+
+
+def stage_cached_inputs(data_dir):
+    data_root = "/tmp/iqa_data"
+    os.makedirs(data_root, exist_ok=True)
+    manifest = {}
+
+    if data_dir is None:
+        if not CONFIG.get("download_missing", False):
+            raise FileNotFoundError(
+                f"Data kernel '{CONFIG['data_kernel_slug']}' not found under /kaggle/input. "
+                "Run 'Prepare IQA Data on Kaggle' first or enable download_missing."
+            )
+        print("[train-runner] No cached data kernel found; relying on --download")
+        return data_root, manifest
+
+    print(f"[train-runner] Found mounted data kernel input: {data_dir}")
+    manifest_path = os.path.join(data_dir, "manifest.json")
+    if os.path.isfile(manifest_path):
+        with open(manifest_path) as f:
+            manifest = json.load(f)
+        print(f"[train-runner] Data manifest: {json.dumps(manifest)}")
+
+    tar_path = os.path.join(data_dir, "iqa_data.tar")
+    if os.path.isfile(tar_path):
+        print(f"[train-runner] Extracting {tar_path} -> {data_root}...")
+        with tarfile.open(tar_path, "r") as tar:
+            tar.extractall(data_root)
+    elif not CONFIG.get("download_missing", False):
+        raise FileNotFoundError(f"Expected {tar_path} in mounted data kernel {data_dir}")
+
+    clip_src = os.path.join(data_dir, "ViT-L-14.pt")
+    if os.path.isfile(clip_src):
+        clip_cache_dir = os.path.expanduser("~/.cache/clip")
+        os.makedirs(clip_cache_dir, exist_ok=True)
+        clip_dst = os.path.join(clip_cache_dir, "ViT-L-14.pt")
+        if not os.path.exists(clip_dst):
+            try:
+                os.symlink(clip_src, clip_dst)
+            except OSError:
+                shutil.copy2(clip_src, clip_dst)
+        print(f"[train-runner] Cached CLIP weights at {clip_dst}")
+
+    return data_root, manifest
+
+
+def main():
+    data_dir = find_data_input_dir(CONFIG["data_kernel_slug"])
+    data_root, manifest = stage_cached_inputs(data_dir)
+
+    repo_dir = "/tmp/ltdiqa"
+    if os.path.exists(repo_dir):
+        shutil.rmtree(repo_dir)
+    subprocess.check_call(["git", "clone", CONFIG["repo_url"], repo_dir])
+    subprocess.check_call(["git", "checkout", CONFIG["commit_sha"]], cwd=repo_dir)
+
+    # Install only dependencies missing from Kaggle's PyTorch/CUDA image.
+    subprocess.check_call(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "install",
+            "-q",
+            "iqadataset>=0.1.3",
+            "ftfy",
+            "regex",
+            "tensorboardX",
+            "packaging",
+        ]
+    )
+
+    train_sets = CONFIG["train_sets"]
+    eval_sets = CONFIG["eval_sets"]
+    extra_args = list(CONFIG.get("extra_args", []))
+
+    cmd = [
+        sys.executable,
+        "train_iqa.py",
+        "--name",
+        "ltdiqa",
+        "--dataset_root",
+        data_root,
+        "--checkpoints_dir",
+        "/kaggle/working/checkpoints",
+        "--split_dir",
+        "/kaggle/working/splits",
+        "--ffn_dim",
+        str(CONFIG["ffn_dim"]),
+        "--epochs",
+        str(CONFIG["epochs"]),
+        "--batch_size",
+        str(CONFIG["batch_size"]),
+        "--lr",
+        str(CONFIG["lr"]),
+        "--weight_decay",
+        str(CONFIG["weight_decay"]),
+        "--num_workers",
+        str(CONFIG["num_workers"]),
+    ]
+
+    if train_sets:
+        cmd.extend(["--train_sets", *train_sets])
+    if eval_sets:
+        cmd.extend(["--eval_sets", *eval_sets])
+
+    cached_sets = set(manifest.get("datasets", []))
+    requested_sets = set(train_sets) | set(eval_sets)
+    if CONFIG.get("download_missing", False) or not requested_sets.issubset(cached_sets):
+        missing = sorted(requested_sets - cached_sets)
+        print(f"[train-runner] Enabling --download (missing from manifest: {missing})")
+        cmd.append("--download")
+
+    has_split_override = any(a == "--split_csv" or a.startswith("--split_csv=") for a in extra_args)
+    if CONFIG.get("use_official_koniq_split", True) and "KonIQ-10k" in train_sets and not has_split_override:
+        cached_csv = os.path.join(data_dir, "koniq10k_distributions_sets.csv") if data_dir else ""
+        if cached_csv and os.path.isfile(cached_csv):
+            csv_path = cached_csv
+        else:
+            csv_path = "/tmp/koniq10k_distributions_sets.csv"
+            urllib.request.urlretrieve(CONFIG["koniq_split_url"], csv_path)
+        print(f"[train-runner] Using official KonIQ split CSV: {csv_path}")
+        cmd.extend(["--split_csv", f"KonIQ-10k={csv_path}"])
+
+    cmd.extend(extra_args)
+    print("[train-runner] Running:", " ".join(cmd))
+    subprocess.check_call(cmd, cwd=repo_dir)
+
+
+if __name__ == "__main__":
+    main()

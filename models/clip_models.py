@@ -4,7 +4,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 import torch
 from .vision_transformer import vit_l_16
-from transformers import FlavaImageModel
 
 
 CHANNELS = {

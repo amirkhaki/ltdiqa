@@ -1,0 +1,65 @@
+name: Prepare IQA Data on Kaggle
+
+on:
+  workflow_dispatch:
+    inputs:
+      data_kernel_slug:
+        description: "Kaggle data kernel slug (lowercase letters, digits, hyphens)"
+        required: false
+        default: "ltdiqa-data"
+      datasets:
+        description: "Space-separated iqadataset names to download and archive"
+        required: false
+        default: "KonIQ-10k LIVE_Challenge"
+      include_koniq_split_csv:
+        description: "Download official subpic/koniq koniq10k_distributions_sets.csv"
+        required: false
+        type: boolean
+        default: true
+      include_clip_vit_l14:
+        description: "Cache OpenAI CLIP ViT-L-14.pt in the data kernel"
+        required: false
+        type: boolean
+        default: true
+      wait:
+        description: "Wait for Kaggle completion and verify status"
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  prepare-data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Kaggle CLI
+        run: pip install --upgrade kaggle
+
+      - name: Push and run data-prep kernel on Kaggle
+        env:
+          CFG_VAR_USERNAME: ${{ vars.KAGGLE_USERNAME }}
+          CFG_SEC_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          CFG_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          CFG_KEY: ${{ secrets.KAGGLE_KEY }}
+          INPUT_KERNEL_SLUG: ${{ inputs.data_kernel_slug }}
+          INPUT_DATASETS: ${{ inputs.datasets }}
+          INPUT_INCLUDE_KONIQ_CSV: ${{ inputs.include_koniq_split_csv }}
+          INPUT_INCLUDE_CLIP: ${{ inputs.include_clip_vit_l14 }}
+          INPUT_WAIT: ${{ inputs.wait }}
+        run: python3 .github/scripts/kaggle_run.py --mode data
+
+      - name: Upload failure logs if data prep failed
+        if: failure() && (inputs.wait == true || inputs.wait == 'true')
+        uses: actions/upload-artifact@v4
+        with:
+          name: kaggle-data-error-${{ github.run_number }}
+          path: kaggle-output/
+          if-no-files-found: ignore

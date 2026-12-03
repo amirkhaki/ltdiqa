@@ -1,0 +1,121 @@
+name: Run LTD-IQA on Kaggle
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_slug:
+        description: "Kaggle training kernel slug (lowercase letters, digits, hyphens)"
+        required: false
+        default: "ltdiqa-train"
+      data_kernel_slug:
+        description: "Source Kaggle data kernel slug (or owner/slug)"
+        required: false
+        default: "ltdiqa-data"
+      accelerator:
+        description: "Kaggle hardware accelerator"
+        required: false
+        type: choice
+        default: "NvidiaTeslaT4"
+        options:
+          - NvidiaTeslaT4
+          - NvidiaL4
+          - default
+          - cpu
+      train_sets:
+        description: "Space-separated iqadataset train set names"
+        required: false
+        default: "KonIQ-10k"
+      eval_sets:
+        description: "Space-separated iqadataset eval set names"
+        required: false
+        default: "KonIQ-10k LIVE_Challenge"
+      use_official_koniq_split:
+        description: "Use subpic/koniq official KonIQ-10k split CSV"
+        required: false
+        type: boolean
+        default: true
+      download_missing:
+        description: "Allow iqadataset --download if a dataset is missing from data kernel"
+        required: false
+        type: boolean
+        default: false
+      ffn_dim:
+        description: "Transformer FFN hidden dimension"
+        required: false
+        default: "512"
+      epochs:
+        description: "Max training epochs"
+        required: false
+        default: "30"
+      batch_size:
+        description: "Training batch size"
+        required: false
+        default: "64"
+      lr:
+        description: "Initial learning rate"
+        required: false
+        default: "0.00005"
+      weight_decay:
+        description: "AdamW weight decay"
+        required: false
+        default: "0.0"
+      num_workers:
+        description: "DataLoader workers inside Kaggle"
+        required: false
+        default: "2"
+      extra_args:
+        description: "Extra CLI args passed to train_iqa.py"
+        required: false
+        default: ""
+      wait:
+        description: "Wait for Kaggle completion and download outputs"
+        required: false
+        type: boolean
+        default: true
+
+jobs:
+  run-on-kaggle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Kaggle CLI
+        run: pip install --upgrade kaggle
+
+      - name: Push and execute training kernel on Kaggle
+        env:
+          CFG_VAR_USERNAME: ${{ vars.KAGGLE_USERNAME }}
+          CFG_SEC_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          CFG_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
+          CFG_KEY: ${{ secrets.KAGGLE_KEY }}
+          INPUT_KERNEL_SLUG: ${{ inputs.kernel_slug }}
+          INPUT_DATA_KERNEL_SLUG: ${{ inputs.data_kernel_slug }}
+          INPUT_ACCELERATOR: ${{ inputs.accelerator }}
+          INPUT_TRAIN_SETS: ${{ inputs.train_sets }}
+          INPUT_EVAL_SETS: ${{ inputs.eval_sets }}
+          INPUT_OFFICIAL_KONIQ_SPLIT: ${{ inputs.use_official_koniq_split }}
+          INPUT_DOWNLOAD_MISSING: ${{ inputs.download_missing }}
+          INPUT_FFN_DIM: ${{ inputs.ffn_dim }}
+          INPUT_EPOCHS: ${{ inputs.epochs }}
+          INPUT_BATCH_SIZE: ${{ inputs.batch_size }}
+          INPUT_LR: ${{ inputs.lr }}
+          INPUT_WEIGHT_DECAY: ${{ inputs.weight_decay }}
+          INPUT_NUM_WORKERS: ${{ inputs.num_workers }}
+          INPUT_EXTRA_ARGS: ${{ inputs.extra_args }}
+          INPUT_WAIT: ${{ inputs.wait }}
+        run: python3 .github/scripts/kaggle_run.py --mode train
+
+      - name: Upload Kaggle outputs
+        if: always() && (inputs.wait == true || inputs.wait == 'true')
+        uses: actions/upload-artifact@v4
+        with:
+          name: kaggle-iqa-${{ github.run_number }}
+          path: kaggle-output/
+          if-no-files-found: warn
