@@ -49,6 +49,8 @@ def get_args():
     p.add_argument('--select_k', type=int, default=5)
     p.add_argument('--layer_start', type=int, default=11, help='first hooked ViT block')
     p.add_argument('--layer_end', type=int, default=20, help='one past the last hooked ViT block')
+    p.add_argument('--ffn_dim', type=int, default=512,
+                   help='Transformer FFN hidden dimension (upstream detection uses 4*d_model)')
     # optimisation
     p.add_argument('--loss', default='mse', choices=['mse', 'l1', 'huber'])
     p.add_argument('--optim', default='adam', choices=['adam', 'sgd'])
@@ -88,7 +90,7 @@ def main():
     opt = SimpleNamespace(
         name=args.name, checkpoints_dir=args.checkpoints_dir, gpu_ids=[0],
         arch=args.arch, select_k=args.select_k, layer_range=(args.layer_start, args.layer_end),
-        fix_backbone=True, optim=args.optim, lr=args.lr, beta1=args.beta1,
+        ffn_dim=args.ffn_dim, fix_backbone=True, optim=args.optim, lr=args.lr, beta1=args.beta1,
         weight_decay=args.weight_decay, loss=args.loss, save_trainable_only=True)
     trainer = Trainer(opt)
     device = trainer.device

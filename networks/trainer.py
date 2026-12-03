@@ -18,7 +18,8 @@ class Trainer(BaseModel):
         super(Trainer, self).__init__(opt)
         self.opt = opt  
         self.model = get_model(opt.arch, 1, opt.select_k, True,
-                                layer_range=getattr(opt, 'layer_range', (11, 20)))
+                                layer_range=getattr(opt, 'layer_range', (11, 20)),
+                                ffn_dim=getattr(opt, 'ffn_dim', None))
         # torch.nn.init.normal_(self.model.fc.weight.data, 0.0, opt.init_gain)
 
         if opt.fix_backbone:

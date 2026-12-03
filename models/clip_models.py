@@ -101,7 +101,8 @@ class LayerSelector(nn.Module):
 
 
 class CLIPModel(nn.Module):
-    def __init__(self, name, num_classes=1, select_num=5, training=True, cnt={}, layer_range=(11, 20)):
+    def __init__(self, name, num_classes=1, select_num=5, training=True, cnt={},
+                 layer_range=(11, 20), ffn_dim=None):
         super(CLIPModel, self).__init__()
 
         print(name)
@@ -128,10 +129,14 @@ class CLIPModel(nn.Module):
         self.origin_cls = nn.Parameter(torch.randn(1, 1, proj_dim))
         self.delta_cls = nn.Parameter(torch.randn(1, 1, proj_dim))
         
+        dim_feedforward = proj_dim * 4 if ffn_dim is None else ffn_dim
+        if dim_feedforward <= 0:
+            raise ValueError(f"ffn_dim must be positive, got {dim_feedforward}")
+
         encoder_layer = nn.TransformerEncoderLayer(
             d_model=proj_dim, 
             nhead=8,
-            dim_feedforward=proj_dim * 4,
+            dim_feedforward=dim_feedforward,
             dropout=0.3,
             activation='gelu',
             batch_first=True

@@ -9,6 +9,7 @@ CUDA_VISIBLE_DEVICES=0 python train_iqa.py \
     --eval_sets KonIQ-10k LIVE_Challenge \
     --arch="CLIP:ViT-L/14" \
     --select_k=5 \
+    --ffn_dim=512 \
     --loss=mse \
     --lr=0.00005 \
     --batch_size=64 \
