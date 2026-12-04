@@ -143,6 +143,7 @@ def build_train_payload(username: str) -> tuple[str, dict, dict, str]:
         "lr": os.environ.get("INPUT_LR") or "0.00005",
         "weight_decay": os.environ.get("INPUT_WEIGHT_DECAY") or "0.0",
         "num_workers": int(os.environ.get("INPUT_NUM_WORKERS") or "2"),
+        "amp": parse_bool(os.environ.get("INPUT_AMP"), True),
         "extra_args": shlex.split(os.environ.get("INPUT_EXTRA_ARGS") or ""),
     }
 
@@ -238,14 +239,32 @@ def format_kaggle_log(raw_text: str, max_lines: int = 150) -> tuple[list[str], l
     return stdout_lines[-max_lines:], stderr_lines[-max_lines:]
 
 
-def _prune_non_metadata_outputs(out_dir: str) -> None:
-    for root, _, files in os.walk(out_dir):
+_ARTIFACT_METADATA_EXTS = (
+    ".json", ".csv", ".txt", ".log", ".md", ".yaml", ".yml",
+    ".png", ".jpg", ".jpeg", ".svg", ".pdf", ".html",
+)
+
+
+def _prune_files(root_dir: str, keep_fn) -> int:
+    if not os.path.isdir(root_dir):
+        return 0
+    removed = 0
+    for root, _, files in os.walk(root_dir):
         for fname in files:
-            if not (fname.endswith(".log") or fname == "manifest.json"):
+            if not keep_fn(fname):
                 os.remove(os.path.join(root, fname))
+                removed += 1
+    return removed
 
 
-def download_and_report(mode: str, kernel_ref: str, status: str, env: dict, out_dir: str) -> None:
+def download_and_report(
+    mode: str,
+    kernel_ref: str,
+    status: str,
+    env: dict,
+    out_dir: str,
+    include_weights: bool | None = None,
+) -> None:
     os.makedirs(out_dir, exist_ok=True)
     cmd = ["kaggle", "kernels", "output", kernel_ref, "-p", out_dir]
     if mode == "data":
@@ -259,7 +278,23 @@ def download_and_report(mode: str, kernel_ref: str, status: str, env: dict, out_
         print(res.stderr, file=sys.stderr)
 
     if mode == "data":
-        _prune_non_metadata_outputs(out_dir)
+        _prune_files(out_dir, lambda f: f.endswith(".log") or f == "manifest.json")
+    else:
+        keep_weights = (
+            parse_bool(os.environ.get("INPUT_INCLUDE_WEIGHTS"), False)
+            if include_weights is None
+            else include_weights
+        )
+        if not keep_weights:
+            removed = _prune_files(
+                os.path.join(out_dir, "checkpoints"),
+                lambda f: "tfevents" in f or f.lower().endswith(_ARTIFACT_METADATA_EXTS),
+            )
+            if removed:
+                print(
+                    f"[kaggle] Excluded {removed} checkpoint weight file(s) from GitHub artifact "
+                    "(set include_weights=true to keep)"
+                )
 
     for root, _, files in os.walk(out_dir):
         for fname in sorted(files):

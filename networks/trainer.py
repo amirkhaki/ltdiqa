@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import functools
 import torch
 import torch.nn as nn
@@ -5,9 +6,16 @@ from networks.base_model import BaseModel, init_weights
 import sys
 from models import get_model
 
+
 def build_loss(name):
     return {'bce': nn.BCEWithLogitsLoss, 'mse': nn.MSELoss,
             'l1': nn.L1Loss, 'huber': nn.SmoothL1Loss}[name]()
+
+
+def _make_grad_scaler():
+    if hasattr(getattr(torch, 'amp', None), 'GradScaler'):
+        return torch.amp.GradScaler('cuda')
+    return torch.cuda.amp.GradScaler()
 
 
 class Trainer(BaseModel):
@@ -43,6 +51,8 @@ class Trainer(BaseModel):
             raise ValueError("optim should be [adam, sgd]")
 
         self.loss_fn = build_loss(getattr(opt, 'loss', 'bce'))  # 'bce' = original detection behaviour
+        self.use_amp = bool(getattr(opt, 'amp', False)) and self.device.type == 'cuda'
+        self.scaler = _make_grad_scaler() if self.use_amp else None
 
         self.model.to(self.device)
         if getattr(opt, 'ddp', False):
@@ -67,20 +77,30 @@ class Trainer(BaseModel):
         self.label = input[1].to(self.device, non_blocking=True).float()
 
 
-    def forward(self):
-        self.output = self.model(self.input)
-        self.output = self.output.view(-1).unsqueeze(1)
+    def _autocast(self):
+        if self.use_amp:
+            return torch.autocast(device_type='cuda', dtype=torch.float16)
+        return nullcontext()
 
+    def forward(self):
+        with self._autocast():
+            out = self.model(self.input)
+        self.output = out.view(-1).unsqueeze(1).float()
 
     def get_loss(self):
-        return self.loss_fn(self.output.squeeze(1), self.label)
+        return self.loss_fn(self.output.squeeze(1).float(), self.label)
 
     def optimize_parameters(self):
         self.forward()
-        self.loss = self.loss_fn(self.output.squeeze(1), self.label)
+        self.loss = self.get_loss()
         self.optimizer.zero_grad()
-        self.loss.backward()
-        self.optimizer.step()
+        if self.scaler is not None:
+            self.scaler.scale(self.loss).backward()
+            self.scaler.step(self.optimizer)
+            self.scaler.update()
+        else:
+            self.loss.backward()
+            self.optimizer.step()
 
 
 

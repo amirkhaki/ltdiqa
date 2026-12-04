@@ -33,6 +33,8 @@ class BaseModel(nn.Module):
             'optimizer' : self.optimizer.state_dict(),
             'total_steps' : self.total_steps,
         }
+        if getattr(self, 'scaler', None) is not None and self.scaler.is_enabled():
+            state_dict['scaler'] = self.scaler.state_dict()
 
         torch.save(state_dict, save_path)
 
@@ -49,6 +51,8 @@ class BaseModel(nn.Module):
         if unexpected or (trainable & set(missing)):
             raise RuntimeError(f'bad checkpoint {path}: unexpected={unexpected[:3]} '
                                f'missing_trainable={sorted(trainable & set(missing))[:3]}')
+        if 'scaler' in ckpt and getattr(self, 'scaler', None) is not None and self.scaler.is_enabled():
+            self.scaler.load_state_dict(ckpt['scaler'])
 
     def eval(self):
         self.model.eval()

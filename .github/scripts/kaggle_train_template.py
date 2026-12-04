@@ -209,6 +209,9 @@ def main():
         print(f"[train-runner] Using official KonIQ split CSV: {csv_path}")
         cmd.extend(["--split_csv", f"KonIQ-10k={csv_path}"])
 
+    if not CONFIG.get("amp", True) and "--no_amp" not in extra_args:
+        cmd.append("--no_amp")
+
     cmd.extend(extra_args)
     print("[train-runner] Running:", " ".join(cmd))
     subprocess.check_call(cmd, cwd=repo_dir)

@@ -63,6 +63,11 @@ on:
         description: "DataLoader workers inside Kaggle"
         required: false
         default: "2"
+      amp:
+        description: "Use fp16 autocast mixed precision on CUDA GPUs"
+        required: false
+        type: boolean
+        default: true
       extra_args:
         description: "Extra CLI args passed to train_iqa.py"
         required: false
@@ -72,6 +77,11 @@ on:
         required: false
         type: boolean
         default: true
+      include_weights:
+        description: "Include final model weights in the GitHub artifact"
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   run-on-kaggle:
@@ -110,8 +120,10 @@ jobs:
           INPUT_LR: ${{ inputs.lr }}
           INPUT_WEIGHT_DECAY: ${{ inputs.weight_decay }}
           INPUT_NUM_WORKERS: ${{ inputs.num_workers }}
+          INPUT_AMP: ${{ inputs.amp }}
           INPUT_EXTRA_ARGS: ${{ inputs.extra_args }}
           INPUT_WAIT: ${{ inputs.wait }}
+          INPUT_INCLUDE_WEIGHTS: ${{ inputs.include_weights }}
         run: python3 .github/scripts/kaggle_run.py --mode train
 
       - name: Upload Kaggle outputs

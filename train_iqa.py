@@ -61,6 +61,8 @@ def get_args():
     p.add_argument('--epochs', type=int, default=30)
     p.add_argument('--patience', type=int, default=3, help='epochs without val-SRCC gain before lr /= 10')
     p.add_argument('--min_lr', type=float, default=1e-6, help='stop once lr would fall below this')
+    p.add_argument('--no_amp', action='store_true',
+                   help='disable fp16 automatic mixed precision (autocast) on CUDA')
     return p.parse_args()
 
 
@@ -122,12 +124,14 @@ def main():
                 json.dump(data['norms'], f, indent=2)
 
         gpu_ids = [local_rank] if torch.cuda.is_available() else []
+        use_amp = (not args.no_amp) and torch.cuda.is_available()
         # the legacy Trainer reads these fields from an options object
         opt = SimpleNamespace(
             name=args.name, checkpoints_dir=args.checkpoints_dir, gpu_ids=gpu_ids,
             arch=args.arch, select_k=args.select_k, layer_range=(args.layer_start, args.layer_end),
             ffn_dim=args.ffn_dim, fix_backbone=True, optim=args.optim, lr=args.lr, beta1=args.beta1,
-            weight_decay=args.weight_decay, loss=args.loss, save_trainable_only=True, ddp=is_ddp)
+            weight_decay=args.weight_decay, loss=args.loss, save_trainable_only=True,
+            ddp=is_ddp, amp=use_amp)
         trainer = Trainer(opt)
         if is_ddp:
             set_seed(args.seed + rank)
@@ -139,6 +143,7 @@ def main():
             if is_ddp:
                 print(f"[ddp] world_size={world_size}, per_gpu_batch_size={args.batch_size}, "
                       f"global_batch_size={args.batch_size * world_size}")
+            print(f"[amp] fp16 autocast={'enabled' if use_amp else 'disabled'}")
 
         best_srcc, bad_epochs, t0 = -float('inf'), 0, time.time()
         best_path = os.path.join(save_dir, 'best')
@@ -159,7 +164,7 @@ def main():
             if is_main:
                 print()
 
-            val = evaluate(trainer.raw_model, data['val'], device, is_ddp=is_ddp, rank=rank)
+            val = evaluate(trainer.raw_model, data['val'], device, is_ddp=is_ddp, rank=rank, use_amp=use_amp)
             action = 'continue'
             if is_main:
                 srcc, plcc = mean_of(val, 'srcc'), mean_of(val, 'plcc')
@@ -196,7 +201,7 @@ def main():
         if is_ddp:
             dist.barrier()
         trainer.load_networks(best_path)
-        test = evaluate(trainer.raw_model, data['test'], device, is_ddp=is_ddp, rank=rank)
+        test = evaluate(trainer.raw_model, data['test'], device, is_ddp=is_ddp, rank=rank, use_amp=use_amp)
         if is_main:
             print('\n[test] ' + fmt(test))
             with open(os.path.join(save_dir, 'results.json'), 'w') as f:
