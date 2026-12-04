@@ -137,6 +137,7 @@ def build_train_payload(username: str) -> tuple[str, dict, dict, str]:
         "use_official_koniq_split": parse_bool(os.environ.get("INPUT_OFFICIAL_KONIQ_SPLIT"), True),
         "koniq_split_url": KONIQ_SPLIT_URL,
         "download_missing": parse_bool(os.environ.get("INPUT_DOWNLOAD_MISSING"), False),
+        "head_dim": int(os.environ.get("INPUT_HEAD_DIM") or "256"),
         "ffn_dim": int(os.environ.get("INPUT_FFN_DIM") or "512"),
         "epochs": int(os.environ.get("INPUT_EPOCHS") or "30"),
         "batch_size": int(os.environ.get("INPUT_BATCH_SIZE") or "64"),

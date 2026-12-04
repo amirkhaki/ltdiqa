@@ -39,6 +39,10 @@ on:
         required: false
         type: boolean
         default: false
+      head_dim:
+        description: "Bottleneck width before Transformer head (0 = native ViT width)"
+        required: false
+        default: "256"
       ffn_dim:
         description: "Transformer FFN hidden dimension"
         required: false
@@ -114,6 +118,7 @@ jobs:
           INPUT_EVAL_SETS: ${{ inputs.eval_sets }}
           INPUT_OFFICIAL_KONIQ_SPLIT: ${{ inputs.use_official_koniq_split }}
           INPUT_DOWNLOAD_MISSING: ${{ inputs.download_missing }}
+          INPUT_HEAD_DIM: ${{ inputs.head_dim }}
           INPUT_FFN_DIM: ${{ inputs.ffn_dim }}
           INPUT_EPOCHS: ${{ inputs.epochs }}
           INPUT_BATCH_SIZE: ${{ inputs.batch_size }}

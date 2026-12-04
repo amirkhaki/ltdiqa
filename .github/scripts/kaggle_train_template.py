@@ -172,6 +172,8 @@ def main():
         "/kaggle/working/checkpoints",
         "--split_dir",
         "/kaggle/working/splits",
+        "--head_dim",
+        str(CONFIG.get("head_dim", 256)),
         "--ffn_dim",
         str(CONFIG["ffn_dim"]),
         "--epochs",

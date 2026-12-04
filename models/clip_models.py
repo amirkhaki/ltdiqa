@@ -101,7 +101,7 @@ class LayerSelector(nn.Module):
 
 class CLIPModel(nn.Module):
     def __init__(self, name, num_classes=1, select_num=5, training=True, cnt={},
-                 layer_range=(11, 20), ffn_dim=None):
+                 layer_range=(11, 20), ffn_dim=None, head_dim=None):
         super(CLIPModel, self).__init__()
 
         print(name)
@@ -118,23 +118,34 @@ class CLIPModel(nn.Module):
     
         # span = 2
         proj_dim = self.model.visual.transformer.width  # 1024 for ViT-L/14, 768 for ViT-B/16
+        d_model = proj_dim if head_dim in (None, 0) else head_dim
+        nhead = 8
+        if d_model <= 0 or d_model % nhead != 0:
+            raise ValueError(
+                f"head_dim must be a positive multiple of {nhead} (or 0/None for native width {proj_dim}), got {head_dim}"
+            )
         self.sequence_length = len(self.hooks)
 
         self.selector = LayerSelector(num_layers=self.sequence_length, select_k=select_num, cnt=cnt,training=True)
+        self.input_proj = (
+            nn.Sequential(nn.Linear(proj_dim, d_model), nn.LayerNorm(d_model))
+            if d_model != proj_dim
+            else None
+        )
         
-        self.origin_pos_embedding = nn.Embedding(select_num, proj_dim)
-        self.delta_pos_embedding = nn.Embedding(select_num - 1, proj_dim)
+        self.origin_pos_embedding = nn.Embedding(select_num, d_model)
+        self.delta_pos_embedding = nn.Embedding(select_num - 1, d_model)
 
-        self.origin_cls = nn.Parameter(torch.randn(1, 1, proj_dim))
-        self.delta_cls = nn.Parameter(torch.randn(1, 1, proj_dim))
+        self.origin_cls = nn.Parameter(torch.randn(1, 1, d_model))
+        self.delta_cls = nn.Parameter(torch.randn(1, 1, d_model))
         
-        dim_feedforward = proj_dim * 4 if ffn_dim is None else ffn_dim
+        dim_feedforward = d_model * 4 if ffn_dim is None else ffn_dim
         if dim_feedforward <= 0:
             raise ValueError(f"ffn_dim must be positive, got {dim_feedforward}")
 
         encoder_layer = nn.TransformerEncoderLayer(
-            d_model=proj_dim, 
-            nhead=8,
+            d_model=d_model, 
+            nhead=nhead,
             dim_feedforward=dim_feedforward,
             dropout=0.3,
             activation='gelu',
@@ -144,8 +155,8 @@ class CLIPModel(nn.Module):
         self.encoder = nn.TransformerEncoder(encoder_layer, num_layers=1)
 
         self.classification_head = nn.Sequential(
-            nn.LayerNorm(proj_dim * 2),
-            nn.Linear(proj_dim * 2, num_classes)
+            nn.LayerNorm(d_model * 2),
+            nn.Linear(d_model * 2, num_classes)
         )
 
     def extract_cls_features(self):
@@ -190,6 +201,9 @@ class CLIPModel(nn.Module):
         if return_feature:
             return features   
         
+        if self.input_proj is not None:
+            cls_features = self.input_proj(cls_features)
+
         origin_output = self.self_attention(cls_features, False)
         delta_output = self.self_attention(cls_features, True)
 

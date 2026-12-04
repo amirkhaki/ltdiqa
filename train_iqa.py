@@ -50,6 +50,8 @@ def get_args():
     p.add_argument('--select_k', type=int, default=5)
     p.add_argument('--layer_start', type=int, default=11, help='first hooked ViT block')
     p.add_argument('--layer_end', type=int, default=20, help='one past the last hooked ViT block')
+    p.add_argument('--head_dim', type=int, default=256,
+                   help='bottleneck width before the Transformer head (0 = native ViT width)')
     p.add_argument('--ffn_dim', type=int, default=512,
                    help='Transformer FFN hidden dimension (upstream detection uses 4*d_model)')
     # optimisation
@@ -129,9 +131,9 @@ def main():
         opt = SimpleNamespace(
             name=args.name, checkpoints_dir=args.checkpoints_dir, gpu_ids=gpu_ids,
             arch=args.arch, select_k=args.select_k, layer_range=(args.layer_start, args.layer_end),
-            ffn_dim=args.ffn_dim, fix_backbone=True, optim=args.optim, lr=args.lr, beta1=args.beta1,
-            weight_decay=args.weight_decay, loss=args.loss, save_trainable_only=True,
-            ddp=is_ddp, amp=use_amp)
+            head_dim=args.head_dim, ffn_dim=args.ffn_dim, fix_backbone=True, optim=args.optim,
+            lr=args.lr, beta1=args.beta1, weight_decay=args.weight_decay, loss=args.loss,
+            save_trainable_only=True, ddp=is_ddp, amp=use_amp)
         trainer = Trainer(opt)
         if is_ddp:
             set_seed(args.seed + rank)
