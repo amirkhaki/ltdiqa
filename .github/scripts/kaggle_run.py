@@ -139,6 +139,7 @@ def build_train_payload(username: str) -> tuple[str, dict, dict, str]:
         "download_missing": parse_bool(os.environ.get("INPUT_DOWNLOAD_MISSING"), False),
         "head_dim": int(os.environ.get("INPUT_HEAD_DIM") or "256"),
         "ffn_dim": int(os.environ.get("INPUT_FFN_DIM") or "512"),
+        "delta_mode": (os.environ.get("INPUT_DELTA_MODE") or "diff").strip(),
         "epochs": int(os.environ.get("INPUT_EPOCHS") or "30"),
         "batch_size": int(os.environ.get("INPUT_BATCH_SIZE") or "64"),
         "lr": os.environ.get("INPUT_LR") or "0.00005",

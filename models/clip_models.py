@@ -101,8 +101,14 @@ class LayerSelector(nn.Module):
 
 class CLIPModel(nn.Module):
     def __init__(self, name, num_classes=1, select_num=5, training=True, cnt={},
-                 layer_range=(11, 20), ffn_dim=None, head_dim=None):
+                 layer_range=(11, 20), ffn_dim=None, head_dim=None, delta_mode='diff'):
         super(CLIPModel, self).__init__()
+
+        if delta_mode not in ('diff', 'cross_gram'):
+            raise ValueError(f"delta_mode must be 'diff' or 'cross_gram', got {delta_mode!r}")
+        if delta_mode == 'cross_gram' and select_num < 2:
+            raise ValueError(f"cross_gram requires select_k >= 2, got {select_num}")
+        self.delta_mode = delta_mode
 
         print(name)
         self.model, self.preprocess = clip.load(name, device="cpu") # self.preprecess will not be used during training, which is handled in Dataset class 
@@ -134,7 +140,8 @@ class CLIPModel(nn.Module):
         )
         
         self.origin_pos_embedding = nn.Embedding(select_num, d_model)
-        self.delta_pos_embedding = nn.Embedding(select_num - 1, d_model)
+        delta_len = d_model if delta_mode == 'cross_gram' else select_num - 1
+        self.delta_pos_embedding = nn.Embedding(delta_len, d_model)
 
         self.origin_cls = nn.Parameter(torch.randn(1, 1, d_model))
         self.delta_cls = nn.Parameter(torch.randn(1, 1, d_model))
@@ -172,7 +179,14 @@ class CLIPModel(nn.Module):
     def self_attention(self, cls_features, delta=False):
         selected_features = cls_features
         if delta:
-            selected_features = selected_features[:, 1:, :] - selected_features[:, :-1, :]
+            if self.delta_mode == 'cross_gram':
+                cls1 = selected_features[:, :-1, :].float()
+                cls2 = selected_features[:, 1:, :].float()
+                gram = torch.matmul(cls1.transpose(-1, -2), cls2) / cls1.size(1)
+                d = gram.size(-1)
+                selected_features = F.layer_norm(gram, (d, d)).to(cls_features.dtype)
+            else:
+                selected_features = selected_features[:, 1:, :] - selected_features[:, :-1, :]
             pos_emb = self.delta_pos_embedding(torch.arange(selected_features.size(1), device=selected_features.device))
             cls_token = self.delta_cls
         else:

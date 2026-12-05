@@ -28,7 +28,8 @@ class Trainer(BaseModel):
         self.model = get_model(opt.arch, 1, opt.select_k, True,
                                 layer_range=getattr(opt, 'layer_range', (11, 20)),
                                 ffn_dim=getattr(opt, 'ffn_dim', None),
-                                head_dim=getattr(opt, 'head_dim', None))
+                                head_dim=getattr(opt, 'head_dim', None),
+                                delta_mode=getattr(opt, 'delta_mode', 'diff'))
         # torch.nn.init.normal_(self.model.fc.weight.data, 0.0, opt.init_gain)
 
         if opt.fix_backbone:

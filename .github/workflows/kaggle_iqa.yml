@@ -47,6 +47,14 @@ on:
         description: "Transformer FFN hidden dimension"
         required: false
         default: "512"
+      delta_mode:
+        description: "Second branch input: adjacent difference (diff) or cross-layer Gram (cross_gram)"
+        required: false
+        type: choice
+        default: "diff"
+        options:
+          - diff
+          - cross_gram
       epochs:
         description: "Max training epochs"
         required: false
@@ -120,6 +128,7 @@ jobs:
           INPUT_DOWNLOAD_MISSING: ${{ inputs.download_missing }}
           INPUT_HEAD_DIM: ${{ inputs.head_dim }}
           INPUT_FFN_DIM: ${{ inputs.ffn_dim }}
+          INPUT_DELTA_MODE: ${{ inputs.delta_mode }}
           INPUT_EPOCHS: ${{ inputs.epochs }}
           INPUT_BATCH_SIZE: ${{ inputs.batch_size }}
           INPUT_LR: ${{ inputs.lr }}
