@@ -54,6 +54,8 @@ def get_args():
                    help='bottleneck width before the Transformer head (0 = native ViT width)')
     p.add_argument('--ffn_dim', type=int, default=512,
                    help='Transformer FFN hidden dimension (upstream detection uses 4*d_model)')
+    p.add_argument('--origin_mode', default='cls', choices=['cls', 'gram'],
+                   help='first branch input: layer CLS tokens (cls) or self-Gram C^T @ C (gram)')
     p.add_argument('--delta_mode', default='diff', choices=['diff', 'cross_gram'],
                    help='second branch input: adjacent difference (diff) or outer-product cross-Gram (cross_gram)')
     # optimisation
@@ -133,7 +135,8 @@ def main():
         opt = SimpleNamespace(
             name=args.name, checkpoints_dir=args.checkpoints_dir, gpu_ids=gpu_ids,
             arch=args.arch, select_k=args.select_k, layer_range=(args.layer_start, args.layer_end),
-            head_dim=args.head_dim, ffn_dim=args.ffn_dim, delta_mode=args.delta_mode,
+            head_dim=args.head_dim, ffn_dim=args.ffn_dim,
+            origin_mode=args.origin_mode, delta_mode=args.delta_mode,
             fix_backbone=True, optim=args.optim, lr=args.lr, beta1=args.beta1,
             weight_decay=args.weight_decay, loss=args.loss, save_trainable_only=True,
             ddp=is_ddp, amp=use_amp)
@@ -145,7 +148,8 @@ def main():
         if is_main:
             n_trainable = sum(p.numel() for p in trainer.raw_model.parameters() if p.requires_grad)
             print(f"[model] trainable parameters: {n_trainable / 1e6:.2f}M "
-                  f"(head_dim={args.head_dim}, ffn_dim={args.ffn_dim}, delta_mode={args.delta_mode})")
+                  f"(head_dim={args.head_dim}, ffn_dim={args.ffn_dim}, "
+                  f"origin_mode={args.origin_mode}, delta_mode={args.delta_mode})")
             if is_ddp:
                 print(f"[ddp] world_size={world_size}, per_gpu_batch_size={args.batch_size}, "
                       f"global_batch_size={args.batch_size * world_size}")

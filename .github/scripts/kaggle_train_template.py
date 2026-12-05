@@ -176,6 +176,8 @@ def main():
         str(CONFIG.get("head_dim", 256)),
         "--ffn_dim",
         str(CONFIG["ffn_dim"]),
+        "--origin_mode",
+        str(CONFIG.get("origin_mode", "cls")),
         "--delta_mode",
         str(CONFIG.get("delta_mode", "diff")),
         "--epochs",

@@ -29,6 +29,7 @@ class Trainer(BaseModel):
                                 layer_range=getattr(opt, 'layer_range', (11, 20)),
                                 ffn_dim=getattr(opt, 'ffn_dim', None),
                                 head_dim=getattr(opt, 'head_dim', None),
+                                origin_mode=getattr(opt, 'origin_mode', 'cls'),
                                 delta_mode=getattr(opt, 'delta_mode', 'diff'))
         # torch.nn.init.normal_(self.model.fc.weight.data, 0.0, opt.init_gain)
 

@@ -99,15 +99,26 @@ class LayerSelector(nn.Module):
         return selected_features, selection_probs
 
 
+def _gram_matrix(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """Normalized channel Gram matrix A^T B / seq_len over [B, seq_len, D] -> [B, D, D]."""
+    gram = torch.matmul(a.float().transpose(-1, -2), b.float()) / a.size(1)
+    d = gram.size(-1)
+    return F.layer_norm(gram, (d, d)).to(a.dtype)
+
+
 class CLIPModel(nn.Module):
     def __init__(self, name, num_classes=1, select_num=5, training=True, cnt={},
-                 layer_range=(11, 20), ffn_dim=None, head_dim=None, delta_mode='diff'):
+                 layer_range=(11, 20), ffn_dim=None, head_dim=None,
+                 origin_mode='cls', delta_mode='diff'):
         super(CLIPModel, self).__init__()
 
+        if origin_mode not in ('cls', 'gram'):
+            raise ValueError(f"origin_mode must be 'cls' or 'gram', got {origin_mode!r}")
         if delta_mode not in ('diff', 'cross_gram'):
             raise ValueError(f"delta_mode must be 'diff' or 'cross_gram', got {delta_mode!r}")
         if delta_mode == 'cross_gram' and select_num < 2:
             raise ValueError(f"cross_gram requires select_k >= 2, got {select_num}")
+        self.origin_mode = origin_mode
         self.delta_mode = delta_mode
 
         print(name)
@@ -139,8 +150,9 @@ class CLIPModel(nn.Module):
             else None
         )
         
-        self.origin_pos_embedding = nn.Embedding(select_num, d_model)
+        origin_len = d_model if origin_mode == 'gram' else select_num
         delta_len = d_model if delta_mode == 'cross_gram' else select_num - 1
+        self.origin_pos_embedding = nn.Embedding(origin_len, d_model)
         self.delta_pos_embedding = nn.Embedding(delta_len, d_model)
 
         self.origin_cls = nn.Parameter(torch.randn(1, 1, d_model))
@@ -177,21 +189,22 @@ class CLIPModel(nn.Module):
         return selected_features, tensors[-1]
 
     def self_attention(self, cls_features, delta=False):
-        selected_features = cls_features
         if delta:
-            if self.delta_mode == 'cross_gram':
-                cls1 = selected_features[:, :-1, :].float()
-                cls2 = selected_features[:, 1:, :].float()
-                gram = torch.matmul(cls1.transpose(-1, -2), cls2) / cls1.size(1)
-                d = gram.size(-1)
-                selected_features = F.layer_norm(gram, (d, d)).to(cls_features.dtype)
-            else:
-                selected_features = selected_features[:, 1:, :] - selected_features[:, :-1, :]
-            pos_emb = self.delta_pos_embedding(torch.arange(selected_features.size(1), device=selected_features.device))
-            cls_token = self.delta_cls
+            selected_features = (
+                _gram_matrix(cls_features[:, :-1, :], cls_features[:, 1:, :])
+                if self.delta_mode == 'cross_gram'
+                else cls_features[:, 1:, :] - cls_features[:, :-1, :]
+            )
+            pos_table, cls_token = self.delta_pos_embedding, self.delta_cls
         else:
-            pos_emb = self.origin_pos_embedding(torch.arange(selected_features.size(1), device=selected_features.device))
-            cls_token = self.origin_cls
+            selected_features = (
+                _gram_matrix(cls_features, cls_features)
+                if self.origin_mode == 'gram'
+                else cls_features
+            )
+            pos_table, cls_token = self.origin_pos_embedding, self.origin_cls
+
+        pos_emb = pos_table(torch.arange(selected_features.size(1), device=selected_features.device))
 
         # --- 3. 加位置嵌入与 CLS token ---
         batch_size = selected_features.size(0)

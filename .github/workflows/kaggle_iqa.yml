@@ -47,6 +47,14 @@ on:
         description: "Transformer FFN hidden dimension"
         required: false
         default: "512"
+      origin_mode:
+        description: "First branch input: layer CLS tokens (cls) or self-Gram (gram)"
+        required: false
+        type: choice
+        default: "cls"
+        options:
+          - cls
+          - gram
       delta_mode:
         description: "Second branch input: adjacent difference (diff) or cross-layer Gram (cross_gram)"
         required: false
@@ -128,6 +136,7 @@ jobs:
           INPUT_DOWNLOAD_MISSING: ${{ inputs.download_missing }}
           INPUT_HEAD_DIM: ${{ inputs.head_dim }}
           INPUT_FFN_DIM: ${{ inputs.ffn_dim }}
+          INPUT_ORIGIN_MODE: ${{ inputs.origin_mode }}
           INPUT_DELTA_MODE: ${{ inputs.delta_mode }}
           INPUT_EPOCHS: ${{ inputs.epochs }}
           INPUT_BATCH_SIZE: ${{ inputs.batch_size }}
