@@ -112,12 +112,14 @@ class CLIPModel(nn.Module):
                  origin_mode='cls', delta_mode='diff'):
         super(CLIPModel, self).__init__()
 
-        if origin_mode not in ('cls', 'gram'):
-            raise ValueError(f"origin_mode must be 'cls' or 'gram', got {origin_mode!r}")
-        if delta_mode not in ('diff', 'cross_gram'):
-            raise ValueError(f"delta_mode must be 'diff' or 'cross_gram', got {delta_mode!r}")
-        if delta_mode == 'cross_gram' and select_num < 2:
-            raise ValueError(f"cross_gram requires select_k >= 2, got {select_num}")
+        if origin_mode not in ('cls', 'gram', 'none'):
+            raise ValueError(f"origin_mode must be 'cls', 'gram', or 'none', got {origin_mode!r}")
+        if delta_mode not in ('diff', 'cross_gram', 'none'):
+            raise ValueError(f"delta_mode must be 'diff', 'cross_gram', or 'none', got {delta_mode!r}")
+        if origin_mode == 'none' and delta_mode == 'none':
+            raise ValueError("origin_mode and delta_mode cannot both be 'none'")
+        if delta_mode != 'none' and select_num < 2:
+            raise ValueError(f"delta_mode={delta_mode!r} requires select_k >= 2, got {select_num}")
         self.origin_mode = origin_mode
         self.delta_mode = delta_mode
 
@@ -150,13 +152,19 @@ class CLIPModel(nn.Module):
             else None
         )
         
-        origin_len = d_model if origin_mode == 'gram' else select_num
-        delta_len = d_model if delta_mode == 'cross_gram' else select_num - 1
-        self.origin_pos_embedding = nn.Embedding(origin_len, d_model)
-        self.delta_pos_embedding = nn.Embedding(delta_len, d_model)
+        self.origin_pos_embedding = (
+            nn.Embedding(d_model if origin_mode == 'gram' else select_num, d_model)
+            if origin_mode != 'none'
+            else None
+        )
+        self.delta_pos_embedding = (
+            nn.Embedding(d_model if delta_mode == 'cross_gram' else select_num - 1, d_model)
+            if delta_mode != 'none'
+            else None
+        )
 
-        self.origin_cls = nn.Parameter(torch.randn(1, 1, d_model))
-        self.delta_cls = nn.Parameter(torch.randn(1, 1, d_model))
+        self.origin_cls = nn.Parameter(torch.randn(1, 1, d_model)) if origin_mode != 'none' else None
+        self.delta_cls = nn.Parameter(torch.randn(1, 1, d_model)) if delta_mode != 'none' else None
         
         dim_feedforward = d_model * 4 if ffn_dim is None else ffn_dim
         if dim_feedforward <= 0:
@@ -173,9 +181,10 @@ class CLIPModel(nn.Module):
 
         self.encoder = nn.TransformerEncoder(encoder_layer, num_layers=1)
 
+        head_in = d_model * ((origin_mode != 'none') + (delta_mode != 'none'))
         self.classification_head = nn.Sequential(
-            nn.LayerNorm(d_model * 2),
-            nn.Linear(d_model * 2, num_classes)
+            nn.LayerNorm(head_in),
+            nn.Linear(head_in, num_classes)
         )
 
     def extract_cls_features(self):
@@ -189,6 +198,9 @@ class CLIPModel(nn.Module):
         return selected_features, tensors[-1]
 
     def self_attention(self, cls_features, delta=False):
+        mode = self.delta_mode if delta else self.origin_mode
+        if mode == 'none':
+            raise RuntimeError(f"Cannot run {'delta' if delta else 'origin'} branch when mode is 'none'")
         if delta:
             selected_features = (
                 _gram_matrix(cls_features[:, :-1, :], cls_features[:, 1:, :])
@@ -231,13 +243,13 @@ class CLIPModel(nn.Module):
         if self.input_proj is not None:
             cls_features = self.input_proj(cls_features)
 
-        origin_output = self.self_attention(cls_features, False)
-        delta_output = self.self_attention(cls_features, True)
+        branches = []
+        if self.origin_mode != 'none':
+            branches.append(self.self_attention(cls_features, False)[:, 0, :])
+        if self.delta_mode != 'none':
+            branches.append(self.self_attention(cls_features, True)[:, 0, :])
 
-        # origin_output = torch.mean(origin_output, dim=1)
-        origin_output = origin_output[:, 0, :]
-        delta_output = delta_output[:, 0, :]
-
-        logits = self.classification_head(torch.cat((origin_output, delta_output), dim=1)) # logits -> [batch_size, num_classes]
+        head_in = torch.cat(branches, dim=1) if len(branches) > 1 else branches[0]
+        logits = self.classification_head(head_in) # logits -> [batch_size, num_classes]
         return logits
 

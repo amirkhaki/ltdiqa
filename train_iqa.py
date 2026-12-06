@@ -54,10 +54,10 @@ def get_args():
                    help='bottleneck width before the Transformer head (0 = native ViT width)')
     p.add_argument('--ffn_dim', type=int, default=512,
                    help='Transformer FFN hidden dimension (upstream detection uses 4*d_model)')
-    p.add_argument('--origin_mode', default='cls', choices=['cls', 'gram'],
-                   help='first branch input: layer CLS tokens (cls) or self-Gram C^T @ C (gram)')
-    p.add_argument('--delta_mode', default='diff', choices=['diff', 'cross_gram'],
-                   help='second branch input: adjacent difference (diff) or outer-product cross-Gram (cross_gram)')
+    p.add_argument('--origin_mode', default='cls', choices=['cls', 'gram', 'none'],
+                   help='first branch input: layer CLS tokens (cls), self-Gram C^T @ C (gram), or none')
+    p.add_argument('--delta_mode', default='diff', choices=['diff', 'cross_gram', 'none'],
+                   help='second branch input: adjacent difference (diff), outer-product cross-Gram (cross_gram), or none')
     # optimisation
     p.add_argument('--loss', default='mse', choices=['mse', 'l1', 'huber'])
     p.add_argument('--optim', default='adam', choices=['adam', 'sgd'])

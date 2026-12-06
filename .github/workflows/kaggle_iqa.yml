@@ -48,21 +48,23 @@ on:
         required: false
         default: "512"
       origin_mode:
-        description: "First branch input: layer CLS tokens (cls) or self-Gram (gram)"
+        description: "First branch input: layer CLS tokens (cls), self-Gram (gram), or none"
         required: false
         type: choice
         default: "cls"
         options:
           - cls
           - gram
+          - none
       delta_mode:
-        description: "Second branch input: adjacent difference (diff) or cross-layer Gram (cross_gram)"
+        description: "Second branch input: adjacent difference (diff), cross-layer Gram (cross_gram), or none"
         required: false
         type: choice
         default: "diff"
         options:
           - diff
           - cross_gram
+          - none
       epochs:
         description: "Max training epochs"
         required: false
